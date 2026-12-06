@@ -1,5 +1,7 @@
 # Instagram 方向键优先切换帖子内照片
 
+[![Greasy Fork](https://img.shields.io/greasyfork/v/609305?label=Greasy%20Fork)](https://greasyfork.org/scripts/609305)
+
 [English](#english)
 
 Instagram 网页版默认按 `←` / `→` 会直接切到上一个/下一个**帖子**。帖子里有多张照片时，就得用鼠标去点图片上的小箭头。
@@ -14,7 +16,7 @@ Instagram 网页版默认按 `←` / `→` 会直接切到上一个/下一个**�
 
 1. 安装用户脚本管理器：[Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)。
 2. 安装脚本：
-   - Greasy Fork：（发布后补充链接）
+   - Greasy Fork（推荐，可自动更新）：[https://greasyfork.org/scripts/609305](https://greasyfork.org/scripts/609305)
    - 或直接安装 GitHub 版本：[ig-carousel-arrow-keys.user.js](https://raw.githubusercontent.com/Ouyang-Yu/ig-carousel-arrow-keys/main/ig-carousel-arrow-keys.user.js)
 3. 刷新 Instagram 页面。
 
@@ -51,7 +53,7 @@ With this userscript:
 ### Install
 
 1. Install a userscript manager such as [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
-2. Install the script from Greasy Fork (link coming soon) or from [GitHub](https://raw.githubusercontent.com/Ouyang-Yu/ig-carousel-arrow-keys/main/ig-carousel-arrow-keys.user.js).
+2. Install the script from [Greasy Fork](https://greasyfork.org/scripts/609305) (recommended) or from [GitHub](https://raw.githubusercontent.com/Ouyang-Yu/ig-carousel-arrow-keys/main/ig-carousel-arrow-keys.user.js).
 3. Reload Instagram.
 
 On recent Chrome versions, enable **Allow User Scripts** for Tampermonkey in `chrome://extensions`.
