@@ -2,9 +2,9 @@
 // @name         Instagram 方向键优先切换帖子内照片
 // @name:en      Instagram Arrow Keys: Next Photo Before Next Post
 // @namespace    https://github.com/Ouyang-Yu/ig-carousel-arrow-keys
-// @version      1.3.0
-// @description  浏览 Instagram 网页版多图帖子时，按左右方向键优先切换当前帖子内的上一张/下一张照片，仅在第一张或最后一张时才切换帖子；点开帖子时照片自动等比铺满整个窗口（按 F 开关）。
-// @description:en On Instagram Web, the Left/Right arrow keys step through the photos of a carousel post first and only switch posts at the first/last photo. Opened posts show the photo fitted to the whole window (toggle with F).
+// @version      1.4.0
+// @description  浏览 Instagram 网页版多图帖子时，按左右方向键优先切换当前帖子内的上一张/下一张照片，仅在第一张或最后一张时才切换帖子；点开帖子时照片自动全屏铺满，并显示作者和正文（F 开关全屏看图，I 开关帖子信息，双击切换窗口全屏）。
+// @description:en On Instagram Web, the Left/Right arrow keys step through the photos of a carousel post first and only switch posts at the first/last photo. Opened posts are shown fullscreen with the author and caption (F: toggle viewer, I: toggle info, double-click: toggle window fullscreen).
 // @author       Ouyang-Yu
 // @license      MIT
 // @homepageURL  https://github.com/Ouyang-Yu/ig-carousel-arrow-keys
@@ -18,26 +18,36 @@
 (() => {
     'use strict';
 
-    const VERSION = '1.3.0';
+    const VERSION = '1.4.0';
     const NEXT_LABEL_RE = /^(next|下一步|下一页|下一张|下一頁|下一張|次へ|다음|suivant|siguiente|weiter|avanti|próximo|далее)$/i;
     const PREV_LABEL_RE = /^(go back|back|previous|返回|上一步|上一页|上一张|上一頁|上一張|戻る|이전|뒤로|précédent|anterior|zurück|indietro|назад)$/i;
     const NEXT_CLASS = '._afxw, ._9zm2, .coreSpriteRightChevron';
     const PREV_CLASS = '._afxv, ._9zm0, .coreSpriteLeftChevron';
-    const STORE_KEY = 'igak:fullscreen';
+    const VIEWER_KEY = 'igak:fullscreen';
+    const INFO_KEY = 'igak:info';
     const MIN_MEDIA = 150; // 小于这个尺寸的图（头像等）不算帖子照片
 
     let lastHandledAt = 0;    // 上次由脚本切换照片的时间
     let swallowKeyUp = false; // 是否需要吞掉对应的 keyup
 
-    // 全屏看图状态
-    let viewerEnabled = localStorage.getItem(STORE_KEY) !== '0';
+    // 看图层状态
+    let viewerEnabled = localStorage.getItem(VIEWER_KEY) !== '0';
+    let infoEnabled = localStorage.getItem(INFO_KEY) !== '0';
     let currentPostKey = null;   // 当前弹窗帖子（用 URL 区分）
-    let dismissedPostKey = null; // 用户按 Esc / 点击退出全屏的帖子
+    let dismissedPostKey = null; // 用户按 Esc / 点击退出看图层的帖子
     let overlay = null;
     let overlayImg = null;
     let hintEl = null;
+    let infoEl = null;
+    let infoSignature = '';
     let hintTimer = 0;
+    let clickTimer = 0;
     let wantedSrc = '';
+
+    // 窗口全屏状态
+    let fsByScript = false;    // 当前全屏是不是脚本打开的
+    let fsUserExited = false;  // 用户在本次看帖过程中主动退出过全屏
+    let fsTriedKey = null;     // 不支持 userActivation 的浏览器：每个帖子只尝试一次
 
     console.log(`[IG方向键] 脚本已加载 v${VERSION}`);
 
@@ -71,6 +81,11 @@
         event.stopImmediatePropagation();
     }
 
+    function isPlainKey(event) {
+        return !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing &&
+            !isEditingText(event.target);
+    }
+
     // ---------- 定位帖子和按钮 ----------
 
     /** 最上层的帖子弹窗里的 article；最上层大弹窗不是帖子时返回 null */
@@ -87,8 +102,7 @@
 
     /** 当前帖子：优先弹窗，否则取视口中最居中的 article（首页信息流） */
     function getActiveArticle() {
-        const dialogs = [...document.querySelectorAll('div[role="dialog"]')];
-        const hasBigDialog = dialogs.some((d) => {
+        const hasBigDialog = [...document.querySelectorAll('div[role="dialog"]')].some((d) => {
             const r = d.getBoundingClientRect();
             return r.width >= 200 && r.height >= 200;
         });
@@ -131,7 +145,7 @@
         ) || null;
     }
 
-    // ---------- 找当前显示的照片 ----------
+    // ---------- 找当前显示的照片和帖子信息 ----------
 
     function isBigMedia(el) {
         const r = el.getBoundingClientRect();
@@ -197,7 +211,59 @@
         return best || img.currentSrc || img.src;
     }
 
-    // ---------- 全屏看图层 ----------
+    /** 作者、发布时间、正文 */
+    function getPostInfo(article) {
+        const header = article.querySelector('header');
+        const authorLink = header &&
+            [...header.querySelectorAll('a[href^="/"]')].find((a) => a.textContent.trim());
+        const captionEl = article.querySelector('h1');
+        const timeEl = article.querySelector('time[datetime]');
+        let time = '';
+        if (timeEl) {
+            const dt = new Date(timeEl.getAttribute('datetime'));
+            time = timeEl.getAttribute('title') ||
+                (isNaN(dt) ? timeEl.textContent.trim() : dt.toLocaleString());
+        }
+        return {
+            author: authorLink ? authorLink.textContent.trim() : '',
+            time,
+            caption: captionEl ? captionEl.innerText.trim() : '',
+        };
+    }
+
+    // ---------- 窗口全屏 ----------
+
+    function isFullscreen() {
+        return !!document.fullscreenElement;
+    }
+
+    function enterFullscreen() {
+        if (isFullscreen() || !document.documentElement.requestFullscreen) return;
+        document.documentElement.requestFullscreen({ navigationUI: 'hide' })
+            .then(() => { fsByScript = true; })
+            .catch(() => { /* 没有用户操作时浏览器会拒绝，下次按键再试 */ });
+    }
+
+    function exitFullscreen() {
+        if (isFullscreen()) document.exitFullscreen().catch(() => {});
+    }
+
+    /** 当前是否处在一次用户操作的有效期内（浏览器只允许这时进入全屏） */
+    function canRequestFullscreen() {
+        if (navigator.userActivation) return navigator.userActivation.isActive;
+        if (fsTriedKey === currentPostKey) return false;
+        fsTriedKey = currentPostKey;
+        return true;
+    }
+
+    document.addEventListener('fullscreenchange', () => {
+        if (isFullscreen()) return;
+        // 帖子还开着时退出全屏，说明是用户按 Esc 等主动退出的
+        if (fsByScript && getDialogArticle()) fsUserExited = true;
+        fsByScript = false;
+    });
+
+    // ---------- 看图层 ----------
 
     function ensureOverlay() {
         if (overlay || !document.body) return !!overlay;
@@ -207,13 +273,23 @@
             #igak-overlay { position: fixed; inset: 0; z-index: 2147483000; background: #000;
                 display: none; align-items: center; justify-content: center; }
             #igak-overlay.igak-show { display: flex; }
-            #igak-overlay img { width: 100vw; height: 100vh; object-fit: contain;
+            #igak-overlay > img { width: 100vw; height: 100vh; object-fit: contain;
                 user-select: none; -webkit-user-drag: none; }
-            #igak-hint { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+            #igak-hint { position: fixed; left: 50%; top: 20px; transform: translateX(-50%);
                 padding: 6px 14px; border-radius: 16px; background: rgba(0,0,0,.6); color: #fff;
                 font: 13px/1.4 -apple-system, system-ui, sans-serif; pointer-events: none;
                 opacity: 0; transition: opacity .3s; white-space: nowrap; }
             #igak-hint.igak-show { opacity: 1; }
+            #igak-info { position: fixed; left: 24px; bottom: 24px;
+                width: max-content; max-width: min(420px, 38vw); max-height: 45vh; overflow-y: auto;
+                padding: 12px 14px; border-radius: 12px; box-sizing: border-box;
+                background: rgba(0,0,0,.55); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+                color: #fff; font: 14px/1.5 -apple-system, system-ui, sans-serif;
+                user-select: text; cursor: auto; }
+            #igak-info[hidden] { display: none; }
+            #igak-info .igak-meta { margin-bottom: 6px; opacity: .85; }
+            #igak-info .igak-author { font-weight: 600; opacity: 1; }
+            #igak-info .igak-caption { white-space: pre-wrap; word-break: break-word; }
         `;
         document.head.appendChild(style);
 
@@ -223,22 +299,46 @@
         overlayImg.alt = '';
         hintEl = document.createElement('div');
         hintEl.id = 'igak-hint';
-        hintEl.textContent = '← / → 切换照片 · Esc 退出全屏 · F 开关自动全屏';
-        overlay.append(overlayImg, hintEl);
+        hintEl.textContent = '← / → 切换 · 双击全屏 · I 帖子信息 · Esc 退出 · F 关闭看图';
+        infoEl = document.createElement('div');
+        infoEl.id = 'igak-info';
+        infoEl.hidden = true;
+        overlay.append(overlayImg, infoEl, hintEl);
         document.body.appendChild(overlay);
 
-        // 不让点击冒泡出去，避免被 Instagram 当成点击弹窗外部而关闭帖子
+        // 不让事件冒泡出去，避免被 Instagram 当成点击弹窗外部而关闭帖子
         for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup']) {
             overlay.addEventListener(type, (e) => e.stopPropagation());
         }
+        // 帖子信息卡片里可以选中文字、滚动，不触发切换
+        infoEl.addEventListener('click', (e) => e.stopPropagation());
+        infoEl.addEventListener('dblclick', (e) => e.stopPropagation());
 
-        // 点左侧 30% 上一张，右侧 30% 下一张，中间退出全屏
+        // 点左侧 30% 上一张，右侧 30% 下一张；中间单击退出看图层，中间双击切换窗口全屏
         overlay.addEventListener('click', (e) => {
             e.stopPropagation();
             const ratio = e.clientX / window.innerWidth;
-            if (ratio < 0.3) navigate(false);
-            else if (ratio > 0.7) navigate(true);
-            else dismissCurrent();
+            if (ratio < 0.3) {
+                navigate(false);
+            } else if (ratio > 0.7) {
+                navigate(true);
+            } else {
+                clearTimeout(clickTimer);
+                clickTimer = setTimeout(dismissCurrent, 260);
+            }
+        });
+        overlay.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            const ratio = e.clientX / window.innerWidth;
+            if (ratio < 0.3 || ratio > 0.7) return;
+            clearTimeout(clickTimer);
+            if (isFullscreen()) {
+                fsUserExited = true;
+                exitFullscreen();
+            } else {
+                fsUserExited = false;
+                enterFullscreen();
+            }
         });
         return true;
     }
@@ -251,11 +351,38 @@
         if (!hintEl) return;
         hintEl.classList.add('igak-show');
         clearTimeout(hintTimer);
-        hintTimer = setTimeout(() => hintEl.classList.remove('igak-show'), 2500);
+        hintTimer = setTimeout(() => hintEl.classList.remove('igak-show'), 3000);
     }
 
     function hideOverlay() {
         if (overlay) overlay.classList.remove('igak-show');
+    }
+
+    function renderInfo(article) {
+        if (!infoEl) return;
+        const info = getPostInfo(article);
+        const empty = !info.author && !info.caption;
+        infoEl.hidden = !infoEnabled || empty;
+        if (infoEl.hidden) return;
+
+        const signature = `${info.author}\n${info.time}\n${info.caption}`;
+        if (signature === infoSignature) return; // 内容没变就不重绘，保留滚动位置
+        infoSignature = signature;
+
+        infoEl.textContent = '';
+        const meta = document.createElement('div');
+        meta.className = 'igak-meta';
+        const author = document.createElement('span');
+        author.className = 'igak-author';
+        author.textContent = info.author;
+        meta.append(author);
+        if (info.time) meta.append(` · ${info.time}`);
+        const caption = document.createElement('div');
+        caption.className = 'igak-caption';
+        caption.textContent = info.caption;
+        infoEl.append(meta);
+        if (info.caption) infoEl.append(caption);
+        infoEl.scrollTop = 0;
     }
 
     function showImage(img) {
@@ -291,7 +418,9 @@
     function syncViewer() {
         const article = getDialogArticle();
         if (!article) {
+            if (currentPostKey !== null && fsByScript) exitFullscreen(); // 关掉帖子时退出全屏
             currentPostKey = null;
+            fsUserExited = false;
             hideOverlay();
             return;
         }
@@ -307,12 +436,18 @@
         }
 
         const media = getCurrentMedia(article);
-        if (!media) return; // 可能还在加载，保持现状
-        if (media.tagName === 'VIDEO') {
-            hideOverlay(); // 视频交给 Instagram 原生播放器
-            return;
+        if (media) {
+            if (media.tagName === 'VIDEO') {
+                hideOverlay(); // 视频交给 Instagram 原生播放器（页面仍保持全屏）
+            } else {
+                showImage(media);
+                renderInfo(article);
+            }
         }
-        showImage(media);
+
+        if (!isFullscreen() && !fsUserExited && canRequestFullscreen()) {
+            enterFullscreen();
+        }
     }
 
     function syncSoon() {
@@ -343,12 +478,25 @@
             return;
         }
 
-        if ((key === 'f' || key === 'F') && !event.ctrlKey && !event.altKey && !event.metaKey &&
-            !event.isComposing && !isEditingText(event.target) && getDialogArticle()) {
+        if ((key === 'f' || key === 'F') && isPlainKey(event) && getDialogArticle()) {
             swallow(event);
             viewerEnabled = !viewerEnabled;
-            localStorage.setItem(STORE_KEY, viewerEnabled ? '1' : '0');
+            localStorage.setItem(VIEWER_KEY, viewerEnabled ? '1' : '0');
             dismissedPostKey = null;
+            if (viewerEnabled) {
+                fsUserExited = false;
+            } else if (fsByScript) {
+                exitFullscreen();
+            }
+            syncViewer();
+            return;
+        }
+
+        if ((key === 'i' || key === 'I') && isPlainKey(event) && isOverlayShown()) {
+            swallow(event);
+            infoEnabled = !infoEnabled;
+            localStorage.setItem(INFO_KEY, infoEnabled ? '1' : '0');
+            infoSignature = '';
             syncViewer();
             return;
         }
